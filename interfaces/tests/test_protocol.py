@@ -69,6 +69,7 @@ MAC = ConfigMessage("0.1.0", Platform.MACOS)
 MESSAGES = [
     MAC,
     ConfigMessage("0.1.0", Platform.LINUX),
+    ConfigMessage("0.1.0", Platform.WINDOWS),
     ConfigMessage("0.4.0", Platform.MACOS, features=ALL_FEATURES),
     ConfigMessage("0.4.0", Platform.LINUX, features=frozenset({Feature.STEP_MODE})),
     SERVER_CONFIG,

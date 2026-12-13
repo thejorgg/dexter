@@ -69,7 +69,7 @@ For a shop with a visible search field and filters inside menus, send this batch
 
 Give each new action a unique `id` within the session. Use a `wait` action for a known loading delay between steps. It waits for the specified seconds without checking page readiness.
 
-Check the active app in the latest frame before sending text or keys. Click the intended window or field to focus it, then place `type` or `key` immediately after that click. A `key` action presses its keys together, such as `["cmd", "a"]` or `["enter"]`.
+Check the active app in the latest frame before sending text or keys. Click the intended window or field to focus it, then place `type` or `key` immediately after that click. A `key` action presses its keys together, such as `["cmd", "a"]` on macOS, `["ctrl", "a"]` on Windows, or `["enter"]`.
 
 Keep the target window visible and in front. Use a Dexter-1 action's `view` to focus on its window for small targets. The server can expand the capture area to fit its image shape, which can include nearby windows.
 
@@ -125,8 +125,26 @@ If screen capture restarts and an action fails, inspect the frame and retry that
 
 The first call opens setup forms when no server is configured. Call `setup` when the server refuses the key.
 
-Follow returned permission instructions for the app they name. If macOS offers Quit & Reopen after enabling screen recording, choose Later. Call `act` again after enabling the permission.
+Follow returned permission instructions for the app they name. On macOS, if macOS offers Quit & Reopen after enabling screen recording, choose Later. Call `act` again after enabling the permission.
 
 If instructed to reconnect Dexter, use the host's connection controls. In Claude Code, run `/mcp`, select Dexter, and choose Reconnect.
 
 A session that ends remains held until `close`. If the user took control, ask before closing it and opening another session. Otherwise, close an ended session before starting a new one.
+
+## Platform notes
+
+The MCP's own instructions name the platform it runs on: "this Mac's real screen" on macOS, "this computer's real screen" on Windows.
+
+On macOS:
+
+- `cmd` is the Command key. Use it for shortcuts such as `["cmd", "c"]`.
+- Read the app in front from the menu bar of the frame.
+
+On Windows:
+
+- Use `ctrl` for shortcuts such as `["ctrl", "c"]`. `cmd` is the Windows key there, so `["cmd", "a"]` opens a Windows panel instead of selecting all.
+- Read the window in front from its title bar in the frame. Windows has no global menu bar.
+- Dexter-1 sees and controls the main display only. `act {}` lists it as display 0.
+- By default, screen points are the display's pixels divided by its Windows scale, such as 2194x1234 points for a 3840x2160 display at 175%. Use the sizes `act` reports.
+- Windows drops mouse and key input into a window that runs as administrator, such as Task Manager or an installer, unless the MCP runs as administrator too. If clicks there change nothing, tell the user instead of retrying.
+- The lock screen and UAC prompts interrupt the screen capture. Retry the failed action by its `id` after the news says the capture restarted.

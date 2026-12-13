@@ -1,3 +1,58 @@
+import sys
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PlatformTexts:
+    screen: str
+    shortcut: str
+    capture: str
+    front_app: str
+    access: str
+    key_store: str
+    keys_note: str
+    cannot_run_here: str
+
+
+MAC_TEXTS = PlatformTexts(
+    screen="this Mac's real screen",
+    shortcut='["cmd", "a"]',
+    capture="""macOS can end the screen capture when another app stops its own screen recording. The news then says "screen capture
+restarted", and the session goes on. A pointer action that played then fails with "screen capture restarted" and holds
+the batch: send it again by its id. If it fails that way on every try, tell the user that another app keeps
+recording the screen. When the capture cannot come back, the session fails with "screen capture lost".
+Call close, then act to start a new session. If the text says Screen Recording is off, ask the user to switch it on
+first.""",
+    front_app="Check the app name in the menu bar of the last frame before them.",
+    access="""The act that opens a session walks the user through the macOS permissions
+in forms when one is off. No restart is needed.""",
+    key_store="macOS Keychain",
+    keys_note="",
+    cannot_run_here=(
+        "The saved setup runs Dexter-1 on this Mac, and this Mac cannot run it. It needs Apple silicon and macOS 14 or "
+        "later. Call setup to pick another server."
+    ),
+)
+WINDOWS_TEXTS = PlatformTexts(
+    screen="this computer's real screen",
+    shortcut='["ctrl", "a"]',
+    capture="""Windows can interrupt the screen capture, such as at the lock screen or a UAC prompt. The news then says "screen
+capture restarted", and the session goes on. A pointer action that played then fails with "screen capture restarted"
+and holds the batch: send it again by its id. If it fails that way on every try, tell the user that the screen
+capture keeps restarting. When the capture cannot come back, the session fails with "screen capture lost". Call
+close, then act to start a new session.""",
+    front_app="Check the title bar of the window in front in the last frame before them.",
+    access="""Windows keeps the mouse and the keys out of a window that runs as
+administrator, such as Task Manager, unless the MCP runs as administrator too. Clicks and keys there do nothing.""",
+    key_store="Windows Credential Manager",
+    keys_note=" On Windows, cmd is the Windows key: use ctrl for shortcuts.",
+    cannot_run_here=(
+        "The saved setup runs Dexter-1 on this computer, and this MCP starts the model itself only on a Mac with Apple "
+        "silicon. Start your own Dexter-1 server, then call setup to pick it."
+    ),
+)
+TEXTS = WINDOWS_TEXTS if sys.platform == "win32" else MAC_TEXTS
+
 SERVER_NAME = "dexter"
 DISTRIBUTION = "dexter-mcp"
 SETUP_FROM_ENVIRONMENT = (
@@ -8,10 +63,7 @@ NO_FORMS = (
     "Dexter-1 is not set up, and this MCP client cannot show setup forms. Set DEXTER_SERVER_URL, and DEXTER_API_KEY when it "
     "is needed, in the environment of the dexter-mcp command. Then restart the MCP."
 )
-THIS_MAC_UNSUPPORTED = (
-    "The saved setup runs Dexter-1 on this Mac, and this Mac cannot run it. It needs Apple silicon and macOS 14 or later. "
-    "Call setup to pick another server."
-)
+THIS_MAC_UNSUPPORTED = TEXTS.cannot_run_here
 THIS_MAC_DONE = (
     "Dexter-1 is set up to run on this Mac. The first act installs the server and downloads the model, about 6 GB. "
     "That can take several minutes. Later starts take seconds."
@@ -88,14 +140,15 @@ WAITLIST_OFFER_TEXT = (
 WAITLIST_OFFER_AFTER_POINTERS = 15
 WAITLIST_TEXT = "Tell us who you are. We will reply by email."
 CHOICE_TEXT = "Set up Dexter-1. Where does the Dexter-1 model run?"
-HOSTED_KEY_TEXT = "Paste your Steelman API key. It goes to the Dexter-1 MCP and the macOS Keychain, not to Claude."
+HOSTED_KEY_TEXT = f"Paste your Steelman API key. It goes to the Dexter-1 MCP and the {TEXTS.key_store}, not to Claude."
 EMPTY_FIELD = "Fill in every field."
 URL_TEXT = "Enter the URL of your Dexter-1 server, such as ws://host:8765/ws."
 EMPTY_KEY = "The key is empty."
 CANCELLED = "Setup was cancelled. Nothing was saved."
 
 DEFAULT_WAIT_S = 10.0
-INSTRUCTIONS = """Use the act tool to click, drag, type and scroll on this Mac's real screen. You plan and watch. A GUI VLA
+def instructions(texts: PlatformTexts) -> str:
+    return f"""Use the act tool to click, drag, type and scroll on {texts.screen}. You plan and watch. A GUI VLA
 model moves the real mouse for pointer actions, and you can also click, drag, move and scroll by pixel yourself.
 
 The first act opens the session. Send it with no actions, because it refuses them: no frame came yet. It returns at
@@ -116,7 +169,7 @@ with end "status" plays until the model says its task is complete or impossible,
 the pointer first. Use raw actions only for a target where a pointer action failed. click takes button left or right
 and count 1 to 3. scroll takes notches, and negative notches scroll down.
 - type: types text into the app in front.
-- key: presses keys together, such as ["cmd", "a"] for a shortcut or ["enter"] for one key.
+- key: presses keys together, such as {texts.shortcut} for a shortcut or ["enter"] for one key.
 - wait: holds the batch for some seconds, such as while a page loads.
 
 act returns at the first action that ends, or after wait_s. Then call act with no actions again and again until the
@@ -136,14 +189,9 @@ and no remove keeps the hold. The next act with actions or remove lets the batch
 the failed action again by its id to retry or rewrite it, or remove it to skip it. A new action you add then plays after
 the failed one.
 
-macOS can end the screen capture when another app stops its own screen recording. The news then says "screen capture
-restarted", and the session goes on. A pointer action that played then fails with "screen capture restarted" and holds
-the batch: send it again by its id. If it fails that way on every try, tell the user that another app keeps
-recording the screen. When the capture cannot come back, the session fails with "screen capture lost".
-Call close, then act to start a new session. If the text says Screen Recording is off, ask the user to switch it on
-first.
+{texts.capture}
 
-type and key go to the app in front. Check the app name in the menu bar of the last frame before them. A click on the
+type and key go to the app in front. {texts.front_app} A click on the
 target window gives it focus first.
 
 Call close when done. A session that ends, for example at the server's idle time, stays until you call close. Then the
@@ -152,10 +200,12 @@ the news says the user took control. Ask the user before you close it and act ag
 
 The first call opens setup forms when none is set up. They ask where the model runs. A user who picks the hosted API
 and has no key can join the waitlist for the Dexter-1 4B API there. Call setup when the server refuses the key or the
-user wants another server or the waitlist. The act that opens a session walks the user through the macOS permissions
-in forms when one is off. No restart is needed. Once the user has played enough pointer actions, one close asks the
+user wants another server or the waitlist. {texts.access} Once the user has played enough pointer actions, one close asks the
 user in a form whether to join the waitlist.
 """
+
+
+INSTRUCTIONS = instructions(TEXTS)
 ID_PATTERN = r"^[A-Za-z0-9_-]{1,40}$"
 WATCH_DESCRIPTION = (
     "What the frame shows: a window number or a screen area in points. The whole main display when omitted. A "
@@ -169,4 +219,7 @@ NO_FRAME = "click, drag, move and scroll take pixels of the last frame, and no f
 PIXEL_X = "x in pixels of the last frame."
 PIXEL_Y = "y in pixels of the last frame."
 NAMED_KEYS = ("enter", "esc", "tab", "backspace", "delete", "space", "up", "down", "left", "right", "cmd", "shift", "ctrl", "alt")
-KEYS_DESCRIPTION = f'Such as ["cmd", "a"]. A key is one character or a pynput Key name, such as {", ".join(NAMED_KEYS)}.'
+KEYS_DESCRIPTION = (
+    f"Such as {TEXTS.shortcut}. A key is one character or a pynput Key name, such as {', '.join(NAMED_KEYS)}."
+    f"{TEXTS.keys_note}"
+)

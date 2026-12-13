@@ -8,10 +8,13 @@ def test_a_warning_from_the_vla_client_lands_in_the_log_file(tmp_path):
     path = configure_process_log(tmp_path, LOGGER_NAMES)
     try:
         logging.getLogger("vla_client.session").warning("frame 7 was not sent, the send queue is full")
+        logging.getLogger("vla_client.session").warning("step click \u691c\u7d22 \u2192 starts")
         for name in LOGGER_NAMES:
             for handler in logging.getLogger(name).handlers:
                 handler.flush()
-        assert "frame 7 was not sent" in path.read_text()
+        text = path.read_text(encoding="utf-8")
+        assert "frame 7 was not sent" in text
+        assert "step click \u691c\u7d22 \u2192 starts" in text, "text outside the locale code page is logged too"
     finally:
         for name in LOGGER_NAMES:
             logger = logging.getLogger(name)

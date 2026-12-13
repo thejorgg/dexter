@@ -331,7 +331,7 @@ def test_a_capture_restart_fails_the_playing_pointer_action_and_the_session_stay
         desktop = FakeDesktop()
         session = ready(session_on(ready_api(server.url), desktop, stream))
         started = time.monotonic()
-        with pytest.raises(ActionFailed, match="^screen capture restarted after macOS ended it$"):
+        with pytest.raises(ActionFailed, match="^screen capture restarted after the system ended it$"):
             session.play_pointer("click", None, 20.0, threading.Event())
         assert time.monotonic() - started < 5
         assert desktop.released >= 1

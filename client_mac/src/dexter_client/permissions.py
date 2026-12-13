@@ -1,28 +1,24 @@
-import json
+import ctypes
+import importlib
 import logging
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import PureWindowsPath
 
-from ApplicationServices import (
-    AXIsProcessTrusted,
-    AXIsProcessTrustedWithOptions,
-    kAXTrustedCheckOptionPrompt,
-)
-from Quartz import CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess
-
-from dexter_client.config import (
-    APP_SUFFIX,
-    NO_RESTART_TEXT,
-    PROBE_MODULE,
-    PS_TIMEOUT_S,
-    PYOBJC_IMPORT_AND_EXIT_S,
-    RECONNECT_TEXT,
-)
+from dexter_client.config import APP_SUFFIX, NO_RESTART_TEXT, PS_TIMEOUT_S, UIPI_TEXT, WINDOWS_NOT_APPS
 
 log = logging.getLogger(__name__)
+
+TH32CS_SNAPPROCESS = 0x2
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+MAX_PATH = 260
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TOKEN_ELEVATION = 20
 
 
 class Permission(Enum):
@@ -49,6 +45,7 @@ class ProcessInfo:
 
 
 ProcessLookup = Callable[[int], ProcessInfo]
+AppNameOf = Callable[[str], str | None]
 
 
 def lookup_process(pid: int) -> ProcessInfo:
@@ -70,48 +67,155 @@ def app_name_of(command: str) -> str | None:
     return None
 
 
-def find_launcher_app(pid: int, lookup: ProcessLookup = lookup_process) -> str | None:
-    while pid > 1:
-        info = lookup(pid)
-        name = app_name_of(info.command)
+def windows_app_name_of(command: str) -> str | None:
+    stem = PureWindowsPath(command).stem
+    if not stem or stem.lower() in WINDOWS_NOT_APPS:
+        return None
+    return stem
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = (
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ProcessID", ctypes.c_uint32),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", ctypes.c_uint32),
+        ("cntThreads", ctypes.c_uint32),
+        ("th32ParentProcessID", ctypes.c_uint32),
+        ("pcPriClassBase", ctypes.c_int32),
+        ("dwFlags", ctypes.c_uint32),
+        ("szExeFile", ctypes.c_wchar * MAX_PATH),
+    )
+
+
+def kernel32():
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    library.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    library.CreateToolhelp32Snapshot.argtypes = (ctypes.c_uint32, ctypes.c_uint32)
+    library.Process32FirstW.argtypes = (ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W))
+    library.Process32NextW.argtypes = (ctypes.c_void_p, ctypes.POINTER(PROCESSENTRY32W))
+    library.CloseHandle.argtypes = (ctypes.c_void_p,)
+    library.OpenProcess.restype = ctypes.c_void_p
+    library.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+    return library
+
+
+def windows_processes() -> dict[int, ProcessInfo]:
+    library = kernel32()
+    snapshot = library.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snapshot in (None, INVALID_HANDLE_VALUE):
+        raise ctypes.WinError(ctypes.get_last_error())
+    table: dict[int, ProcessInfo] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        more = library.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            table[entry.th32ProcessID] = ProcessInfo(entry.th32ParentProcessID, entry.szExeFile)
+            more = library.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        library.CloseHandle(snapshot)
+    return table
+
+
+def find_launcher_app(pid: int, lookup: ProcessLookup | None = None, name_of: AppNameOf | None = None) -> str | None:
+    windows = sys.platform == "win32"
+    if lookup is None:
+        lookup = windows_processes().__getitem__ if windows else lookup_process
+    if name_of is None:
+        name_of = windows_app_name_of if windows else app_name_of
+    seen: set[int] = set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        try:
+            info = lookup(pid)
+        except LookupError:
+            return None
+        name = name_of(info.command)
         if name is not None:
             return name
         pid = info.parent_pid
     return None
 
 
-class MacPermissions:
-    def __init__(self, probe_command: Sequence[str] = (sys.executable, "-m", PROBE_MODULE)) -> None:
-        self.probe_command = tuple(probe_command)
+def process_elevated(pid: int) -> bool | None:
+    library = kernel32()
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi.OpenProcessToken.argtypes = (ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p))
+    advapi.GetTokenInformation.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint32),
+    )
+    process = library.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not process:
+        return None
+    try:
+        token = ctypes.c_void_p()
+        if not advapi.OpenProcessToken(process, TOKEN_QUERY, ctypes.byref(token)):
+            return None
+        try:
+            elevated = ctypes.c_uint32()
+            size = ctypes.c_uint32()
+            if not advapi.GetTokenInformation(
+                token, TOKEN_ELEVATION, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(size)
+            ):
+                return None
+            return bool(elevated.value)
+        finally:
+            library.CloseHandle(token)
+    finally:
+        library.CloseHandle(process)
+
+
+def foreground_pid() -> int | None:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    user32.GetWindowThreadProcessId.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+    window = user32.GetForegroundWindow()
+    if not window:
+        return None
+    pid = ctypes.c_uint32()
+    user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
+    return pid.value or None
+
+
+def foreground_blocks_input() -> bool:
+    pid = foreground_pid()
+    if pid is None or process_elevated(os.getpid()):
+        return False
+    return process_elevated(pid) is True
+
+
+class WinPermissions:
+    """Windows asks no permission for screen capture or SendInput, so nothing is ever missing.
+
+    The one real limit is UIPI: input sent into a window of an elevated program is dropped. That is logged, not refused.
+    """
+
+    def __init__(self, blocks_input: Callable[[], bool] = foreground_blocks_input) -> None:
+        self.blocks_input = blocks_input
 
     def missing(self) -> list[Permission]:
-        try:
-            done = subprocess.run(
-                self.probe_command,
-                capture_output=True,
-                text=True,
-                timeout=PYOBJC_IMPORT_AND_EXIT_S,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError(f"The permission check did not answer within {PYOBJC_IMPORT_AND_EXIT_S:g} s.") from error
-        if done.returncode != 0:
-            raise RuntimeError(f"The permission check failed with exit code {done.returncode}: {done.stderr.strip()}")
-        granted = json.loads(done.stdout)
-        return [permission for permission in Permission if not granted[permission.value]]
+        return []
 
     def request(self, permission: Permission) -> None:
-        if permission is Permission.SCREEN_RECORDING:
-            CGRequestScreenCaptureAccess()
-        else:
-            AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True})
+        pass
 
     def open_pane(self, permission: Permission) -> None:
-        subprocess.run(["open", permission.pane_url], check=True, timeout=PS_TIMEOUT_S)
+        pass
 
     def require_trusted_here(self) -> None:
-        if not AXIsProcessTrusted():
-            raise PermissionMissing(RECONNECT_TEXT)
+        try:
+            blocked = self.blocks_input()
+        except OSError:
+            log.debug("Could not check whether the active window runs as administrator", exc_info=True)
+            return
+        if blocked:
+            log.warning(UIPI_TEXT)
 
 
 def app_target(app: str | None) -> str:
@@ -127,13 +231,7 @@ def refusal_text(missing: Sequence[Permission], app: str | None) -> str:
     )
 
 
-def main() -> None:
-    granted = {
-        Permission.SCREEN_RECORDING.value: bool(CGPreflightScreenCaptureAccess()),
-        Permission.ACCESSIBILITY.value: bool(AXIsProcessTrusted()),
-    }
-    sys.stdout.write(json.dumps(granted) + "\n")
-
-
-if __name__ == "__main__":
-    main()
+def __getattr__(name: str):
+    if name == "MacPermissions":
+        return importlib.import_module("dexter_client.permissions_mac").MacPermissions
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

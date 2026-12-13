@@ -6,8 +6,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import IO, BinaryIO
@@ -15,8 +14,6 @@ from typing import IO, BinaryIO
 import mss
 import numpy as np
 import Quartz
-from pynput import keyboard
-from pynput.keyboard import Controller as KeyboardController
 
 from vla_client.config import (
     CHILD_LAUNCH_AND_EXIT_S,
@@ -36,6 +33,7 @@ from vla_client.config import (
     STOP_TIMEOUT_S,
     STREAM_FPS,
 )
+from vla_client.keys import PynputKey, PynputKeyboard, resolve_key, resolve_keys
 from vla_client.screen import (
     JPEG_QUALITY,
     CaptureLost,
@@ -54,21 +52,7 @@ from vla_protocol import Rect
 
 log = logging.getLogger(__name__)
 
-PynputKey = keyboard.Key | keyboard.KeyCode
-
-
-def resolve_key(name: str) -> PynputKey:
-    if name in keyboard.Key.__members__:
-        return keyboard.Key[name]
-    if len(name) == 1:
-        return keyboard.KeyCode.from_char(name)
-    raise ValueError(f"unknown key {name!r}; use a pynput Key name or one character")
-
-
-def resolve_keys(names: Sequence[str]) -> list[PynputKey]:
-    if not names:
-        raise ValueError("no keys given")
-    return [resolve_key(name) for name in names]
+__all__ = ["MacDesktop", "PynputKey", "PynputKeyboard", "SckFrameSource", "resolve_key", "resolve_keys", "CHILD_LAUNCH_AND_EXIT_S", "COMPLETION_TIMEOUT_S", "SCK_FIRST_FRAME_TIMEOUT_S"]
 
 
 def monitor_rect(monitor: dict) -> Rect:
@@ -86,11 +70,9 @@ def window_info(window: dict) -> WindowInfo:
     )
 
 
-class MacDesktop:
+class MacDesktop(PynputKeyboard):
     def __init__(self) -> None:
-        self.keys = KeyboardController()
-        self.held_keys: list[PynputKey] = []
-        self.held_keys_lock = threading.Lock()
+        super().__init__()
         self.left_down = False
         self.right_down = False
         self.last_commanded_point: ScreenPoint | None = None
@@ -163,46 +145,7 @@ class MacDesktop:
                 Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight, False
             )
             self.right_down = False
-        with self.held_keys_lock:
-            held = list(self.held_keys)
-        self.release_keys(held)
-
-    def type_text(self, text: str) -> None:
-        try:
-            self.keys.type(text)
-        except KeyboardController.InvalidCharacterException as error:
-            index, character = error.args
-            raise ValueError(
-                f"cannot type {character!r} at position {index}; the {index} characters before it were typed"
-            ) from error
-
-    def press_keys(self, keys: Sequence[str]) -> None:
-        with self.pressed(keys):
-            pass
-
-    @contextmanager
-    def pressed(self, keys: Sequence[str]) -> Iterator[None]:
-        pressed: list[PynputKey] = []
-        try:
-            for key in resolve_keys(keys):
-                self.keys.press(key)
-                with self.held_keys_lock:
-                    self.held_keys.append(key)
-                pressed.append(key)
-            yield
-        finally:
-            self.release_keys(pressed)
-
-    def release_keys(self, keys: list[PynputKey]) -> None:
-        with ExitStack() as releases:
-            for key in keys:
-                releases.callback(self.release_key, key)
-
-    def release_key(self, key: PynputKey) -> None:
-        self.keys.release(key)
-        with self.held_keys_lock:
-            if key in self.held_keys:
-                self.held_keys.remove(key)
+        self.release_keys()
 
 
 class RecordKind(Enum):

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "dexter-mcp"
 version = "0.1.0"
-description = "A local MCP server that lets Claude click, type and scroll on this Mac with Dexter-1"
+description = "A local MCP server that lets Claude click, type and scroll on this computer with Dexter-1"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [

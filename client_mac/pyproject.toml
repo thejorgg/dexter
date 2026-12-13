@@ -5,11 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "dexter-client"
 version = "0.1.0"
-description = "Drives Dexter-1 on this Mac: the batch, the session, the saved setup and the permission check"
+description = "Drives Dexter-1 on this Mac or Windows PC: the batch, the session, the saved setup and the permission check"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
-    "dexter-interfaces[mac]",
+    "dexter-interfaces",
+    "dexter-interfaces[mac]; sys_platform == 'darwin'",
+    "dexter-interfaces[windows]; sys_platform == 'win32'",
     "pillow>=10",
     "keyring>=25,<26",
     "pydantic-settings>=2.2,<3",

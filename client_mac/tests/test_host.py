@@ -1,4 +1,5 @@
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -9,14 +10,15 @@ from fakes import FakeBackend
 from helpers import wait_until
 from memory_keyring import memory_keyring
 
-from dexter_client.config import HOSTED_URL, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE, SETUP_FILE
+from dexter_client.config import HOSTED_URL, KEYCHAIN_ACCOUNT, KEYCHAIN_SERVICE, NO_RESTART_TEXT, SETUP_FILE
 from dexter_client.permissions import (
-    MacPermissions,
     Permission,
     PermissionMissing,
     ProcessInfo,
+    app_name_of,
     find_launcher_app,
     refusal_text,
+    windows_app_name_of,
 )
 from dexter_client.player import Change, Pointer, Step
 from dexter_client.session import KeyRefusedError, ScreenBusy, ScreenLock
@@ -134,12 +136,12 @@ def test_a_takeover_frees_everything_and_a_new_open_works(host, backend, lock):
 
 HOLDER_SCRIPT = textwrap.dedent(
     """
-    import sys, time
+    import os, sys, time
     from pathlib import Path
     from dexter_client.session import ScreenLock
     lock = ScreenLock(Path(sys.argv[1]))
     lock.acquire()
-    print("held", flush=True)
+    print("held", os.getpid(), flush=True)
     time.sleep(60)
     """
 )
@@ -151,18 +153,22 @@ HOLDER_SCRIPT = textwrap.dedent(
 
 
 
-def start_holder(directory) -> subprocess.Popen:
+HARD_KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
+
+
+def start_holder(directory) -> tuple[subprocess.Popen, int]:
     process = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, str(directory)], stdout=subprocess.PIPE, text=True)
-    assert process.stdout.readline().strip() == "held"
-    return process
+    word, pid = process.stdout.readline().split()
+    assert word == "held"
+    return process, int(pid)
 
 
 def test_the_lock_is_free_after_kill_9_of_the_holder(tmp_path):
-    holder = start_holder(tmp_path)
+    holder, holder_pid = start_holder(tmp_path)
     with pytest.raises(ScreenBusy) as refusal:
         ScreenLock(tmp_path).acquire()
-    assert f"process {holder.pid}, started " in str(refusal.value)
-    holder.send_signal(signal.SIGKILL)
+    assert f"process {holder_pid}, started " in str(refusal.value)
+    os.kill(holder_pid, HARD_KILL)
     holder.wait(timeout=10)
     ScreenLock(tmp_path).acquire()
 
@@ -176,36 +182,35 @@ CHAIN = {
 
 
 def test_the_launcher_app_is_the_first_app_bundle_up_the_parents():
-    assert find_launcher_app(500, CHAIN.__getitem__) == "iTerm"
+    assert find_launcher_app(500, CHAIN.__getitem__, app_name_of) == "iTerm"
 
 
-def probe_command(script: str) -> list[str]:
-    return [sys.executable, "-c", script]
+WINDOWS_CHAIN = {
+    500: ProcessInfo(400, "python.exe"),
+    400: ProcessInfo(300, "uv.exe"),
+    300: ProcessInfo(250, "claude.exe"),
+    250: ProcessInfo(200, "pwsh.exe"),
+    200: ProcessInfo(100, "WindowsTerminal.exe"),
+    100: ProcessInfo(4, "explorer.exe"),
+}
 
 
-def test_the_probe_answer_lists_the_missing_permissions_in_order():
-    answer = json.dumps({"Screen Recording": False, "Accessibility": False})
-    assert MacPermissions(probe_command(f"print({answer!r})")).missing() == [
-        Permission.SCREEN_RECORDING,
-        Permission.ACCESSIBILITY,
-    ]
+def test_on_windows_the_launcher_app_is_the_first_exe_that_is_no_shell_or_interpreter():
+    assert find_launcher_app(500, WINDOWS_CHAIN.__getitem__, windows_app_name_of) == "claude"
+    assert find_launcher_app(250, WINDOWS_CHAIN.__getitem__, windows_app_name_of) == "WindowsTerminal"
 
 
-def test_a_failed_probe_raises_with_its_stderr():
-    with pytest.raises(RuntimeError, match="exit code 3: broken"):
-        MacPermissions(probe_command("import sys; sys.stderr.write('broken'); sys.exit(3)")).missing()
-
-
-def test_a_probe_that_never_answers_raises(monkeypatch):
-    monkeypatch.setattr("dexter_client.permissions.PYOBJC_IMPORT_AND_EXIT_S", 0.05)
-    with pytest.raises(RuntimeError, match="did not answer"):
-        MacPermissions(probe_command("import time; time.sleep(5)")).missing()
+def test_the_launcher_walk_stops_at_a_parent_that_is_gone_or_loops():
+    assert find_launcher_app(250, {250: ProcessInfo(999, "pwsh.exe")}.__getitem__, windows_app_name_of) is None
+    looping = {10: ProcessInfo(20, "uv.exe"), 20: ProcessInfo(10, "cmd.exe")}
+    assert find_launcher_app(10, looping.__getitem__, windows_app_name_of) is None
 
 
 def test_the_refusal_lists_every_missing_permission_and_asks_for_no_restart():
     text = refusal_text([Permission.SCREEN_RECORDING, Permission.ACCESSIBILITY], "iTerm")
     assert text.startswith("Screen Recording and Accessibility are off for the app iTerm.")
-    assert "choose Later. Dexter-1 needs no restart." in text
+    assert f"{NO_RESTART_TEXT} Then call act again." in text
+    assert "Dexter-1 needs no restart." in text
     assert text.endswith("Then call act again.")
 
 

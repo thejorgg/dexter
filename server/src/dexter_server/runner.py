@@ -1,5 +1,7 @@
 import asyncio
 import json
+import logging
+import os
 import shutil
 import tempfile
 from collections.abc import Iterator
@@ -27,6 +29,7 @@ from dexter_model.inference import (
     load_policy_and_preprocessor_for_inference,
     setup_backend,
 )
+from dexter_model.int8 import quantize_model
 from dexter_model.policy import GuiVLAConfig
 from dexter_server.config import (
     CONFIG_FILE,
@@ -37,6 +40,8 @@ from dexter_server.config import (
     PROCESSOR_FILES,
 )
 from vla_protocol.messages import ROW_WIDTH
+
+log = logging.getLogger("dexter_server")
 
 
 @dataclass(frozen=True)
@@ -237,11 +242,21 @@ class ModelRunner(Runner):
         cls, model_dir: Path, device: str, capture_sizes: tuple[PixelSize, ...]
     ) -> "ModelRunner":
         bind_thread(torch.device(device))
+        quant = os.environ.get("DEXTER_QUANT", "").strip().lower()
+        quant = "" if quant == "none" else quant
         with loadable_checkpoint(model_dir) as checkpoint_dir:
             policy, preprocessor, _ = load_policy_and_preprocessor_for_inference(
-                checkpoint_dir, device
+                checkpoint_dir, "cpu" if quant == "int8" else device
             )
             stats = load_checkpoint_stats(checkpoint_dir / PRETRAINED_DIR)
+        if quant == "int8":
+            # Shrink on the CPU first so the full-size weights never reach the GPU.
+            count = quantize_model(policy.model, embeddings=True)
+            policy.to(device)
+            policy.config.device = device
+            log.info("int8 weights: %d modules quantized", count)
+        elif quant:
+            raise ValueError(f"unknown DEXTER_QUANT {quant!r}, use int8 or none")
         require_dexter_config(policy.config)
         backend = setup_backend(
             policy, preprocessor, stats["action"], pointer_fp32=True

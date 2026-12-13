@@ -16,13 +16,21 @@ from helpers import images_of, text_of, wait_until
 from mcp.client.stdio import stdio_client
 from PIL import Image
 
-from dexter_client.config import Settings
+from dexter_client.config import Settings, app_support_dir
 from dexter_client.player import Report
 from dexter_client.session import KeyRefusedError
-from dexter_mcp.config import INSTRUCTIONS, NAMED_KEYS
+from dexter_mcp.config import (
+    INSTRUCTIONS,
+    KEYS_DESCRIPTION,
+    MAC_TEXTS,
+    NAMED_KEYS,
+    TEXTS,
+    WINDOWS_TEXTS,
+    instructions,
+)
 from dexter_mcp.tools import TOOL_DEFINITIONS, PointerSpec, SessionTools, build_content
 from mcp import ClientSession, StdioServerParameters
-from vla_client.mac import resolve_key
+from vla_client.keys import resolve_key
 from vla_client.screen import CaptureRestart
 from vla_client.session import ActionFailed, EndRule, Phase, Refused, SessionState
 from vla_protocol import Rect
@@ -256,11 +264,38 @@ def test_a_pointer_spec_ends_on_the_release_unless_it_says_status():
 
 
 def test_every_key_name_the_texts_give_is_one_the_keyboard_takes():
-    quoted = re.findall(r'\["([^\]]+)"\]', INSTRUCTIONS + SKILL.read_text())
+    texts = [instructions(MAC_TEXTS), instructions(WINDOWS_TEXTS), KEYS_DESCRIPTION, SKILL.read_text(encoding="utf-8")]
+    quoted = re.findall(r'\["([^\]]+)"\]', "".join(texts))
     names = {name for group in quoted for name in re.split(r'",\s*"', group)}
     assert names
     for name in names | set(NAMED_KEYS):
         resolve_key(name)
+
+
+def test_the_texts_of_this_platform_are_the_ones_served():
+    assert TEXTS is (WINDOWS_TEXTS if sys.platform == "win32" else MAC_TEXTS)
+    assert instructions(TEXTS) == INSTRUCTIONS
+    assert TEXTS.shortcut in KEYS_DESCRIPTION
+
+
+def test_the_windows_texts_name_ctrl_and_nothing_of_macos():
+    text = " ".join(instructions(WINDOWS_TEXTS).split())
+    assert 'such as ["ctrl", "a"] for a shortcut' in text
+    assert "mac" not in text.lower()
+    assert "menu bar" not in text
+    assert "Screen Recording" not in text
+    assert "title bar" in text
+    assert "administrator" in text
+    assert "Credential Manager" in WINDOWS_TEXTS.key_store
+
+
+def test_the_mac_texts_keep_cmd_and_the_macos_permissions():
+    text = " ".join(instructions(MAC_TEXTS).split())
+    assert "this Mac's real screen" in text
+    assert 'such as ["cmd", "a"] for a shortcut' in text
+    assert "walks the user through the macOS permissions in forms" in text
+    assert "If the text says Screen Recording is off" in text
+    assert "Windows" not in text
 
 
 INITIALIZE_WITHIN_S = 10.0
@@ -268,8 +303,26 @@ START_FAILS_WITHIN_S = 30.0
 TOOLS = ["act", "close", "setup"]
 
 
+def home_env(home) -> dict[str, str]:
+    folder = Path(home)
+    return {
+        "HOME": str(folder),
+        "USERPROFILE": str(folder),
+        "APPDATA": str(folder / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(folder / "AppData" / "Local"),
+        "DEXTER_HOME": str(folder / "Dexter"),
+    }
+
+
+def support_dir_for(home, monkeypatch) -> Path:
+    with monkeypatch.context() as patch:
+        for name, value in home_env(home).items():
+            patch.setenv(name, value)
+        return app_support_dir()
+
+
 async def initialize_with(env: dict[str, str], home: str):
-    params = StdioServerParameters(command=sys.executable, args=["-m", "dexter_mcp"], env={**env, "HOME": home})
+    params = StdioServerParameters(command=sys.executable, args=["-m", "dexter_mcp"], env={**env, **home_env(home)})
     async with stdio_client(params) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as client:
             with anyio.fail_after(INITIALIZE_WITHIN_S):
@@ -291,7 +344,8 @@ def listening_address(scheme: str) -> tuple[socket.socket, str]:
 
 
 def start_without_initialize(env: dict[str, str], home) -> subprocess.CompletedProcess:
-    full_env = {**env, "HOME": str(home), "PATH": os.environ["PATH"]}
+    kept = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT") if name in os.environ}
+    full_env = {**env, **home_env(home), **kept}
     return subprocess.run(
         [sys.executable, "-m", "dexter_mcp"],
         env=full_env,
@@ -319,14 +373,16 @@ def test_a_bad_server_url_stops_the_start_with_the_reason(tmp_path):
     assert "ws://" in result.stderr
 
 
-def test_without_a_server_url_or_a_saved_setup_the_mcp_starts_and_lists_the_tools(tmp_path):
+def test_without_a_server_url_or_a_saved_setup_the_mcp_starts_and_lists_the_tools(tmp_path, monkeypatch):
     _, tools = anyio.run(initialize_with, {}, str(tmp_path))
     assert [tool.name for tool in tools.tools] == TOOLS
-    assert not (tmp_path / "Library" / "Application Support" / "Dexter" / "server.json").exists()
+    support = support_dir_for(tmp_path, monkeypatch)
+    assert support.is_relative_to(tmp_path)
+    assert not (support / "server.json").exists()
 
 
 async def setup_with(env: dict[str, str], home: str) -> str:
-    params = StdioServerParameters(command=sys.executable, args=["-m", "dexter_mcp"], env={**env, "HOME": home})
+    params = StdioServerParameters(command=sys.executable, args=["-m", "dexter_mcp"], env={**env, **home_env(home)})
     async with stdio_client(params) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as client:
             with anyio.fail_after(INITIALIZE_WITHIN_S):
@@ -335,21 +391,20 @@ async def setup_with(env: dict[str, str], home: str) -> str:
     return "\n".join(block.text for block in result.content if block.type == "text")
 
 
-def broken_saved_setup(home) -> None:
-    folder = home / "Library" / "Application Support" / "Dexter"
+def broken_saved_setup(folder: Path) -> None:
     folder.mkdir(parents=True)
     (folder / "server.json").write_text("not json")
 
 
-def test_the_environment_wins_over_the_saved_setup(tmp_path):
-    broken_saved_setup(tmp_path)
+def test_the_environment_wins_over_the_saved_setup(tmp_path, monkeypatch):
+    broken_saved_setup(support_dir_for(tmp_path, monkeypatch))
     text = anyio.run(setup_with, {"DEXTER_SERVER_URL": "ws://127.0.0.1:1/ws"}, str(tmp_path))
     assert "so setup is off" in text
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ("DEXTER_SERVER_URL", "DEXTER_API_KEY", "DEXTER_DEBUG_FRAMES"):
+    for name in ("DEXTER_SERVER_URL", "DEXTER_API_KEY"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -375,8 +430,9 @@ def test_the_url_and_the_key_come_from_the_environment(monkeypatch, env, url, ke
 
 def test_a_capture_restart_is_news_and_the_pointer_action_it_broke_holds(tools, backend):
     session = ready_session(tools, backend)
-    session.restart_capture(CaptureRestart("macOS ended the stream", 0.8, ended_by_system=True))
-    assert "news: screen capture restarted after macOS ended it, in 0.8 s" in text_of(act(tools))
+    session.restart_capture(CaptureRestart("the system ended the stream", 0.8, ended_by_system=True))
+    news = r"news: screen capture restarted after (macOS|the system) ended it, in 0\.8 s"
+    assert re.search(news, text_of(act(tools)))
     session.pointer_error = ActionFailed("screen capture restarted after macOS ended it")
     texts = [text_of(act(tools, actions=[{"id": "s1", "tool": "pointer", "instruction": "Click Save"}]))]
 

@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+import sys
 import textwrap
 import tomllib
 from pathlib import Path
@@ -13,14 +14,22 @@ PYTHON_VERSION = "3.11"
 INSTALL_TIMEOUT_S = 600
 FORBIDDEN = ["torch", "transformers", "lerobot", "peft", "pyarrow", "PySide6"]
 PRIVATE_URL = re.compile(r"git\+(ssh|https?)://|@\s*git|ssh://", re.IGNORECASE)
+VENV_PYTHON = ("Scripts", "python.exe") if sys.platform == "win32" else ("bin", "python")
 PYPROJECTS = ("pyproject.toml", "interfaces/pyproject.toml", "client_mac/pyproject.toml", "mcp/pyproject.toml")
 
 IMPORT_ALL = textwrap.dedent(
     """
-    import importlib, importlib.metadata, json, pkgutil, sys
+    import importlib, importlib.metadata, json, pkgutil, re, sys
     import dexter_client, dexter_mcp
 
-    names = [m.name for p in (dexter_client, dexter_mcp) for m in pkgutil.walk_packages(p.__path__, p.__name__ + ".")]
+    other_os = {"darwin": "win", "win32": "mac"}.get(sys.platform, "(mac|win)")
+    elsewhere = re.compile(rf"(^|_){other_os}($|_)")
+    names = [
+        m.name
+        for p in (dexter_client, dexter_mcp)
+        for m in pkgutil.walk_packages(p.__path__, p.__name__ + ".")
+        if not elsewhere.search(m.name.rsplit(".", 1)[-1])
+    ]
     for name in names:
         importlib.import_module(name)
     distributions = sorted(d.metadata["Name"].lower().replace("_", "-") for d in importlib.metadata.distributions())
@@ -48,7 +57,7 @@ def test_iv2_no_dependency_is_a_url():
 def test_iv1_every_module_imports_in_an_empty_environment_without_model_dependencies(tmp_path):
     env_dir = tmp_path / "empty-env"
     run(["uv", "venv", "--python", PYTHON_VERSION, str(env_dir)])
-    python = env_dir / "bin" / "python"
+    python = env_dir.joinpath(*VENV_PYTHON)
     run(
         [
             "uv",
@@ -85,8 +94,8 @@ def test_installing_the_mcp_from_a_git_subdirectory_takes_its_siblings_from_the_
     commit = run(["git", "rev-parse", "HEAD"], cwd=REPO_DIR).stdout.strip()
     env_dir = tmp_path / "empty-env"
     run(["uv", "venv", "--python", PYTHON_VERSION, str(env_dir)])
-    python = env_dir / "bin" / "python"
-    run(["uv", "pip", "install", "--python", str(python), f"dexter-mcp @ git+file://{REPO_DIR}@{commit}#subdirectory=mcp"])
+    python = env_dir.joinpath(*VENV_PYTHON)
+    run(["uv", "pip", "install", "--python", str(python), f"dexter-mcp @ git+{REPO_DIR.as_uri()}@{commit}#subdirectory=mcp"])
     sources = json.loads(run([str(python), "-I", "-c", DIRECT_URLS], cwd=tmp_path).stdout)
     assert {name: (source["vcs_info"]["commit_id"], source["subdirectory"]) for name, source in sources.items()} == {
         "dexter-client": (commit, "client_mac"),

@@ -3,6 +3,7 @@ import os
 import platform
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -153,7 +154,7 @@ def server_command(source: str) -> list[str]:
     uv = os.environ.get(UV_VARIABLE)
     if uv is None:
         raise LocalServerError(
-            "This Mac needs the MCP to run under uv, which names itself in the UV variable. "
+            "Running the server here needs the MCP to run under uv, which names itself in the UV variable. "
             "Install the plugin, or start the MCP with uvx as the README shows."
         )
     return [
@@ -177,6 +178,39 @@ def server_command(source: str) -> list[str]:
 
 def stamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def own_process_group() -> dict:
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def stop_process_tree(process: subprocess.Popen) -> None:
+    if sys.platform != "win32":
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(STOP_WITHIN_S)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        return
+    try:
+        process.send_signal(signal.CTRL_BREAK_EVENT)
+        process.wait(STOP_WITHIN_S)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    else:
+        return
+    subprocess.run(
+        ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+        capture_output=True,
+        check=False,
+        timeout=STOP_WITHIN_S,
+    )
+    if process.poll() is None:
+        process.kill()
+    process.wait()
 
 
 class LocalServer:
@@ -210,7 +244,7 @@ class LocalServer:
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=subprocess.STDOUT,
-                start_new_session=True,
+                **own_process_group(),
             )
 
     def wait_ready(self, within_s: float, on_wait: Callable[[float], None]) -> None:
@@ -220,7 +254,7 @@ class LocalServer:
             code = self.process.poll()
             if code is not None:
                 raise LocalServerError(
-                    f"The Dexter-1 server on this Mac stopped with code {code}. Its log is {self.log_path}."
+                    f"The Dexter-1 server on this computer stopped with code {code}. Its log is {self.log_path}."
                 )
             if self.probe(self.url, None).found:
                 return
@@ -228,7 +262,7 @@ class LocalServer:
             if waited > within_s:
                 self.close()
                 raise LocalServerError(
-                    f"The Dexter-1 server on this Mac did not answer within {within_s:.0f} s. Its log is {self.log_path}."
+                    f"The Dexter-1 server on this computer did not answer within {within_s:.0f} s. Its log is {self.log_path}."
                 )
             on_wait(waited)
             time.sleep(LOCAL_SERVER_POLL_S)
@@ -236,9 +270,4 @@ class LocalServer:
     def close(self) -> None:
         if self.process is None or self.process.poll() is not None:
             return
-        os.killpg(self.process.pid, signal.SIGTERM)
-        try:
-            self.process.wait(STOP_WITHIN_S)
-        except subprocess.TimeoutExpired:
-            os.killpg(self.process.pid, signal.SIGKILL)
-            self.process.wait()
+        stop_process_tree(self.process)

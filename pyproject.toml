@@ -11,7 +11,9 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "ruff==0.15.6",
     "dexter-client",
-    "dexter-interfaces[mac]",
+    "dexter-interfaces",
+    "dexter-interfaces[mac]; sys_platform == 'darwin'",
+    "dexter-interfaces[windows]; sys_platform == 'win32'",
     "dexter-mcp",
 ]
 

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import anyio
 
+from dexter_client.backend import make_live_backend
 from dexter_client.config import LOG_FORMAT, Settings, app_support_dir, logs_dir
-from dexter_client.session import KeyStatus, LiveBackend
+from dexter_client.session import Backend, KeyStatus
 from dexter_client.setup import (
     LocalServer,
     SavedSetup,
@@ -25,7 +26,7 @@ def configure_process_log(directory: Path, logger_names: tuple[str, ...]) -> Pat
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = directory / f"dexter-mcp-{stamp}-{os.getpid()}.log"
-    file_handler = logging.FileHandler(path)
+    file_handler = logging.FileHandler(path, encoding="utf-8")
     stderr_handler = logging.StreamHandler(sys.stderr)
     stderr_handler.setLevel(logging.WARNING)
     for handler in (file_handler, stderr_handler):
@@ -44,8 +45,8 @@ def main() -> None:
     log.info("Log file %s", log_path)
     settings = Settings()
 
-    def make_backend(address: ServerAddress, key: KeyStatus) -> LiveBackend:
-        return LiveBackend(address, key, settings.takeover_s)
+    def make_backend(address: ServerAddress, key: KeyStatus) -> Backend:
+        return make_live_backend(address, key, settings.takeover_s)
 
     def make_local() -> LocalServer:
         version = importlib.metadata.version(DISTRIBUTION)

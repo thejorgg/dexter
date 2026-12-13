@@ -11,7 +11,15 @@ from helpers import text_of, wait_until
 from mcp.shared.memory import create_connected_server_and_client_session
 from memory_keyring import memory_keyring
 
-from dexter_client.config import DEFAULT_OWN_URL, HOSTED_URL, LOG_RETENTION_S, SETUP_FILE, USAGE_FILE, WAITLIST_URL
+from dexter_client.config import (
+    DEFAULT_OWN_URL,
+    HOSTED_URL,
+    LOG_RETENTION_S,
+    NO_RESTART_TEXT,
+    SETUP_FILE,
+    USAGE_FILE,
+    WAITLIST_URL,
+)
 from dexter_client.permissions import Permission
 from dexter_client.setup import SavedSetup, ServerAddress, Usage
 from dexter_mcp.config import HAVE_KEY_CHOICE, NO_THANKS_CHOICE, OWN_CHOICE, WAITLIST_OFFER_AFTER_POINTERS
@@ -507,7 +515,7 @@ def test_both_off_walks_through_screen_recording_then_accessibility_and_opens(tm
         "probe",
     ]
     assert user.messages[0].startswith("Dexter-1 needs Screen Recording for the app Terminal.")
-    assert "choose Later. Dexter-1 needs no restart." in user.messages[0]
+    assert NO_RESTART_TEXT in user.messages[0]
     assert user.messages[1].startswith("Dexter-1 needs Accessibility for the app Terminal.")
     assert "Quit & Reopen" not in user.messages[1]
 

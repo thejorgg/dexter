@@ -196,7 +196,7 @@ class CaptureRestart:
     ended_by_system: bool
 
     def failure(self) -> str:
-        cause = "macOS ended it" if self.ended_by_system else f"it failed: {self.reason}"
+        cause = "the system ended it" if self.ended_by_system else f"it failed: {self.reason}"
         return f"screen capture restarted after {cause}"
 
     def shown(self) -> str:
@@ -278,7 +278,7 @@ class NotStarted:
         raise RuntimeError("screen stream is not started")
 
 
-def crop_pixels(frame: StreamFrame, rect: Rect) -> np.ndarray:
+def crop_box(frame: StreamFrame, rect: Rect) -> Rect:
     display = frame.display
     inside = (
         rect.x >= display.x
@@ -294,7 +294,28 @@ def crop_pixels(frame: StreamFrame, rect: Rect) -> np.ndarray:
     height = round(rect.h * scale_y)
     left = min(round((rect.x - display.x) * scale_x), frame.pixels.shape[1] - width)
     top = min(round((rect.y - display.y) * scale_y), frame.pixels.shape[0] - height)
-    return frame.pixels[top : top + height, left : left + width]
+    return Rect(left, top, width, height)
+
+
+def crop_pixels(frame: StreamFrame, rect: Rect) -> np.ndarray:
+    box = crop_box(frame, rect)
+    return frame.pixels[box.y : box.y + box.h, box.x : box.x + box.w]
+
+
+PixelResize = Callable[[np.ndarray, int, int], np.ndarray]
+
+
+def resize_pixels(bgra: np.ndarray, width: int, height: int) -> np.ndarray:
+    height_now, width_now, _channels = bgra.shape
+    image = Image.frombuffer("RGBX", (width_now, height_now), np.ascontiguousarray(bgra), "raw", "RGBX", 0, 1)
+    return np.asarray(image.resize((width, height), Image.Resampling.BILINEAR))
+
+
+def fit_pixels(frame: StreamFrame, rect: Rect, resize: PixelResize = resize_pixels) -> np.ndarray:
+    pixels = crop_pixels(frame, rect)
+    if pixels.shape[:2] != (rect.h, rect.w):
+        pixels = resize(pixels, rect.w, rect.h)
+    return pixels
 
 
 def encode_jpeg(frame: StreamFrame, rect: Rect, quality: int = JPEG_QUALITY) -> bytes:
